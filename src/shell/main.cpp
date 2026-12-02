@@ -1089,7 +1089,9 @@ static bool IsFullscreen(HWND fg) {
     if (!GetClientRect(fg, &r) || !ClientToScreen(fg, &origin)) return false;
     OffsetRect(&r, origin.x, origin.y);
     const RECT& screen = mi.rcMonitor;
-    bool coversMonitor = r.left <= screen.left && r.top <= screen.top && r.right >= screen.right && r.bottom >= screen.bottom;
+    constexpr LONG edgeTolerance = 2; // DPI/compositor rounding
+    bool coversMonitor = r.left <= screen.left + edgeTolerance && r.top <= screen.top + edgeTolerance &&
+                         r.right >= screen.right - edgeTolerance && r.bottom >= screen.bottom - edgeTolerance;
     if (!coversMonitor) return false;
     if (!IsZoomed(fg)) return true;
     RECT usable = shell::WorkAreaFor(monitor);
@@ -1448,6 +1450,7 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             Changed(); CheckFullscreen(); HideTaskbars(); shell::ApplyWorkArea(); if (shell::Setting(L"finder_reserva", L"1") == L"1") EnsureReserve(); EnsureScreenshot();
         }
         if (w == 2) tray::Keepalive();
+        if (w == 10) { CheckFullscreen(); return 0; }
         if (w == 9) {  // extensões do menu de contexto carregadas cedo: o 1º botão direito na mesa/Spotlight/Launchpad sai rápido
             KillTimer(g_msg, 9);
             wchar_t* p = nullptr; std::wstring desk;
@@ -1724,6 +1727,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
     SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
     jogo::GanchoPosicao(OnWinEvent, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);  // sai no modo jogo (jogo.cpp)
     SetTimer(g_msg, 1, 1000, nullptr);
+    SetTimer(g_msg, 10, 250, nullptr);  // recover missed fullscreen transitions
+    CheckFullscreen();
     SetTimer(g_msg, 2, 200, nullptr);
     SetTimer(g_msg, 9, 3000, nullptr);  // pré-carregar o menu de contexto (depois que o Shell já apareceu)
     Log(L"pronto: %zu apps no Dock", apps::list.size());
@@ -1822,6 +1827,8 @@ int shell::RodarNativo(HINSTANCE hi, const std::wstring& dirBin, const std::wstr
     SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
     jogo::GanchoPosicao(OnWinEvent, WINEVENT_OUTOFCONTEXT);  // sai no modo jogo (jogo.cpp)
     SetTimer(g_msg, 1, 1000, nullptr);
+    SetTimer(g_msg, 10, 250, nullptr);  // recover missed fullscreen transitions
+    CheckFullscreen();
     SetTimer(g_msg, 9, 3000, nullptr);
     Log(L"pronto (nativo): %zu apps no Dock", apps::list.size());
     PreloadApps();
