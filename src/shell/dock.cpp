@@ -944,7 +944,13 @@ bool WantHidden() {
     // distância do ponteiro até a borda do Dock (embaixo, a de baixo; dos lados, a esquerda ou a direita)
     bool along = Vert() ? c.y >= mon.top && c.y < mon.bottom : c.x >= mon.left && c.x < mon.right;
     LONG dist = Pos() == 1 ? c.x - mon.left : Pos() == 2 ? mon.right - 1 - c.x : mon.bottom - 1 - c.y;
-    bool nearEdge = along && dist >= 0 && (dist <= 1 || (View().reveal > 0.5f && dist < (LONG)((View().bg.bottom - View().bg.top + 30) * sc)));
+    // Only the last physical pixel can start or reverse an auto-hide reveal.
+    // Once revealed, retain the Dock while the pointer is over its visible area.
+    bool atEdge = along && dist == 0;
+    bool overVisible = along && dist >= 0 && !View().hidden && View().reveal > 0.5f &&
+                       dist < (LONG)((View().tile + PAD_TOP + PAD_BOTTOM + MARGIN +
+                                      (g_magnify ? (g_large - View().tile) * View().magAmt : 0.f)) * sc);
+    bool nearEdge = atEdge || overVisible;
     if (g_smart && GetTickCount() - View().coverAt >= 100) { View().coverAt = GetTickCount(); View().covered = WindowOverDock(); }
     return (!g_smart || View().covered) && !nearEdge && View().press < 0;
 }
@@ -1245,6 +1251,11 @@ void Paint() {
     FitTile();
     if (!View().icons || View().fullscreen) {
         if (View().thumbWnd) ShowWindow(View().thumbWnd, SW_HIDE);
+        return;
+    }
+    if (g_autohide && View().hidden && View().reveal <= 0.001f) {
+        for (HWND w : { View().icons, View().back, View().thumbWnd }) if (w) ShowWindow(w, SW_HIDE);
+        View().win = {}; View().lastBg = {};
         return;
     }
     Layout();
@@ -2104,7 +2115,11 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         // acima dos ícones (fora da ampliação) já é fora do Dock: solta a faixa na hora, senão ela segurava
         // o clique de quem vai do Dock para algo logo acima dele (a etiqueta some, como no Mac)
-        float head = g_magnify ? g_large - View().tile : 0;
+        if (g_autohide && (View().hidden || View().reveal < 0.999f)) {
+            View().mouseX = View().lastMouseX = -1; View().hover = -1; View().magAmt = 0;
+            return 0;
+        }
+        float head = g_magnify ? (g_large - View().tile) * View().magAmt : 0;
         if (y < View().bg.top - head || x < View().bg.left - View().tile || x > View().bg.right + View().tile) {
             if (View().mouseX >= 0 || View().hover >= 0) { View().mouseX = -1; View().hover = -1; if (Animating()) ui::FrameClock(View().icons, WM_DOCKFRAME, true); Paint(); }
             return 0;
@@ -2231,12 +2246,17 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             float dt = View().lastFrame ? (float)std::clamp((now - View().lastFrame) / 1000.0, 0.0, 0.05) : 0.016f;
             View().lastFrame = now;
             // ampliação: chega ao alvo em ~0,15 s (exponencial por tempo, igual em 60 ou 144 Hz)
-            if (genio::Busy(nullptr)) { View().mouseX = -1; View().hover = -1; View().magAmt = 0; }
+            if (genio::Busy(nullptr) || (g_autohide && (View().hidden || View().reveal < 0.999f))) {
+                View().mouseX = View().lastMouseX = -1; View().hover = -1; View().magAmt = 0;
+            }
             float magTarget = View().mouseX >= 0 && !View().dragging ? 1.f : 0.f;
             View().magAmt += (magTarget - View().magAmt) * (1 - std::exp(-dt / 0.05f));
             if (std::fabs(magTarget - View().magAmt) < 0.002f) View().magAmt = magTarget;
             if (g_autohide) {  // aparece com o mouse na borda de baixo
                 View().hidden = WantHidden();
+                if (View().hidden) {
+                    View().mouseX = View().lastMouseX = -1; View().hover = -1; View().magAmt = 0;
+                }
                 View().reveal = std::clamp(View().reveal + (View().hidden ? -dt : dt) / 0.32f, 0.f, 1.f);  // 0,32 s, com a curva do Mac
             } else View().reveal = 1;
             for (auto& it : View().items) if (it.kind == I_MINWIN && it.leaving && SlotFactor(it) <= 0.001f) { BuildViewItems(); break; }  // o espaço fechou: sai da lista
@@ -2417,6 +2437,7 @@ bool CreateView(HINSTANCE hi) {
     View().drop = new DockDrop(View());
     RegisterDragDrop(View().icons, View().drop);
     BuildViewItems();
+    if (g_autohide && !g_smart) { View().hidden = true; View().reveal = 0; }
     RECT strip = Strip();
     SetWindowPos(View().icons, nullptr, strip.left, strip.top, strip.right - strip.left, strip.bottom - strip.top,
                  SWP_NOACTIVATE | SWP_NOZORDER);
