@@ -2676,8 +2676,12 @@ static bool Escondida(HWND b, HMONITOR hm) {
 }
 // Animate only ordinary fullscreen transitions, never games or the locked session.
 static void ShowFullscreenBar(HWND b, bool hide) {
-    if (hide && g_fsOn && g_fsRevela && !menubar::Embaixo() && !bloqueio::Active()) {
-        if (AnimateWindow(b, 100, AW_HIDE | AW_SLIDE | AW_VER_NEGATIVE)) return;
+    if (g_fsOn && g_fsRevela && !menubar::Embaixo() && !bloqueio::Active() && MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST) == g_fsMon) {
+        if (hide) {
+            if (AnimateWindow(b, 150, AW_HIDE | AW_SLIDE | AW_VER_NEGATIVE)) return;
+        } else {
+            if (AnimateWindow(b, 150, AW_SLIDE | AW_VER_POSITIVE)) return;
+        }
     }
     ShowWindow(b, hide ? SW_HIDE : SW_SHOWNOACTIVATE);
 }
@@ -2707,13 +2711,13 @@ static void TiqueOcultar() {
     DWORD agora = GetTickCount();
     bool botao = GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0;
     if (!g_revelada) {
-        bool topo = temBarra && pt.y <= mi.rcMonitor.top + 1 && !botao && !(g_fsOn && !g_fsRevela && (!g_fsMon || g_fsMon == hm));
+        bool topo = temBarra && pt.y == mi.rcMonitor.top && !botao && (!g_fsOn || (g_fsRevela && g_fsMon == hm) || (Ocultar() && g_fsMon != hm));
         if (!topo) { noTopo = 0; return; }
         if (!noTopo) noTopo = agora;
         if (agora - noTopo >= 120) { noTopo = 0; fora = 0; Revela(true); }
         return;
     }
-    bool perto = pt.y <= mi.rcMonitor.top + menubar::HeightOn(hm) + 12 || g_open >= 0 || ctxmenu::IsOpen();
+    bool perto = ((!g_fsOn || hm == g_fsMon) && pt.y <= mi.rcMonitor.top + menubar::HeightOn(hm)) || g_open >= 0 || ctxmenu::IsOpen();
     if (perto) { fora = 0; return; }
     if (!fora) fora = agora;
     if (agora - fora >= 400) { fora = 0; Revela(false); }
@@ -2729,13 +2733,14 @@ void menubar::SetFullscreen(bool on, HMONITOR mon, HWND janela) {
         GetClassNameW(fg, cls, 64);
         DWORD pid = 0; GetWindowThreadProcessId(fg, &pid);
         if (HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) { DWORD n = MAX_PATH; QueryFullProcessImageNameW(ph, 0, path, &n); CloseHandle(ph); }
-        revela = !d3d && !jogos::ClasseDeJogo(cls) && path[0] && !jogos::ProgramaDeJogo(path);
+        revela = !d3d && !jogo::NaFrente() && !jogos::ClasseDeJogo(cls) && (!path[0] || !jogos::ProgramaDeJogo(path));
     }
     if (on && (!g_fsOn || g_fsMon != mon || revela != g_fsRevela)) g_revelada = false;  // entrou em tela cheia: começa escondida
     if (!on && g_fsOn && !Ocultar()) g_revelada = true;
     bool startRevealTimer = revela && !g_fsRevela;
     g_fsOn = on; g_fsMon = mon; g_fsRevela = revela;
     if (startRevealTimer) SetTimer(g_bar, 2, 50, nullptr);
+    if (!revela && !Ocultar()) KillTimer(g_bar, 2);
     std::vector<HWND> all{ g_bar };
     all.insert(all.end(), g_extras.begin(), g_extras.end());
     auto alheias = shell::AlheiasNoTopo();  // as "sempre por cima" de outros apps (issue #33) voltam por cima no fim
