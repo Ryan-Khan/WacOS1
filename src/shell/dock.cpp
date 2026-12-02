@@ -446,7 +446,7 @@ void BuildViewItems() {
     // Lixeira, como as Pilhas do 10.5
     if (LEO_DOCK) View().items.push_back({ I_LAUNCHPAD, -1 });
     // Ajustes > Mesa e Dock > "Mostrar a pasta Downloads no Dock" (dock_downloads=0 tira)
-    if (shell::Setting(L"dock_downloads", L"1") != L"0") View().items.push_back({ I_DOWNLOADS, -1 });
+    if (shell::Setting(L"dock_downloads", L"0") != L"0") View().items.push_back({ I_DOWNLOADS, -1 });
     // as pastas do usuário (dock-pastas.txt), entre o Downloads e as minimizadas (issue #108)
     for (int i = 0; i < (int)g_folders.size(); i++) { Item fi{ I_FOLDER, -1 }; fi.folder = i; View().items.push_back(fi); }
     // minimizadas: as que continuam minimizadas ficam na ordem; as novas entram no fim
@@ -2109,6 +2109,13 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (View().mouseX >= 0 || View().hover >= 0) { View().mouseX = -1; View().hover = -1; if (Animating()) ui::FrameClock(View().icons, WM_DOCKFRAME, true); Paint(); }
             return 0;
         }
+        // Keep the Dock stable while a window is flying into or out of it.
+        if (genio::Busy(nullptr)) {
+            View().mouseX = -1; View().hover = -1;
+            View().magAmt = 0;
+            Paint();
+            return 0;
+        }
         bool entering = View().mouseX < 0;
         View().mouseX = View().lastMouseX = x;
         if (entering && g_magnify) RaiseLayers();
@@ -2224,6 +2231,7 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             float dt = View().lastFrame ? (float)std::clamp((now - View().lastFrame) / 1000.0, 0.0, 0.05) : 0.016f;
             View().lastFrame = now;
             // ampliação: chega ao alvo em ~0,15 s (exponencial por tempo, igual em 60 ou 144 Hz)
+            if (genio::Busy(nullptr)) { View().mouseX = -1; View().hover = -1; View().magAmt = 0; }
             float magTarget = View().mouseX >= 0 && !View().dragging ? 1.f : 0.f;
             View().magAmt += (magTarget - View().magAmt) * (1 - std::exp(-dt / 0.05f));
             if (std::fabs(magTarget - View().magAmt) < 0.002f) View().magAmt = magTarget;
