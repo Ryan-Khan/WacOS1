@@ -831,7 +831,7 @@ void genio::Stop() {
     }
 }
 
-bool genio::Busy(HWND h) { return g_running && g_a.target == h; }
+bool genio::Busy(HWND h) { return g_running && (!h || g_a.target == h); }
 void genio::Pause(DWORD ms) { g_pauseUntil = GetTickCount() + ms; }
 
 // HSHELL_GETMINRECT: o Windows vai minimizar `h` (ela ainda está na tela). Começa o gênio agora e responde

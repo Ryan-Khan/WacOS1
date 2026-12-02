@@ -446,7 +446,7 @@ void BuildViewItems() {
     // Lixeira, como as Pilhas do 10.5
     if (LEO_DOCK) View().items.push_back({ I_LAUNCHPAD, -1 });
     // Ajustes > Mesa e Dock > "Mostrar a pasta Downloads no Dock" (dock_downloads=0 tira)
-    if (shell::Setting(L"dock_downloads", L"1") != L"0") View().items.push_back({ I_DOWNLOADS, -1 });
+    if (shell::Setting(L"dock_downloads", L"0") != L"0") View().items.push_back({ I_DOWNLOADS, -1 });
     // as pastas do usuário (dock-pastas.txt), entre o Downloads e as minimizadas (issue #108)
     for (int i = 0; i < (int)g_folders.size(); i++) { Item fi{ I_FOLDER, -1 }; fi.folder = i; View().items.push_back(fi); }
     // minimizadas: as que continuam minimizadas ficam na ordem; as novas entram no fim
@@ -937,16 +937,34 @@ bool WindowOverDock() {
 }
 
 // Esconder agora? Sempre (ocultação comum) ou só com janela por cima (inteligente); o mouse na borda de baixo mostra.
+// Clear stale pointer state every time the Dock retracts or changes visibility.
+void ResetDockHover() {
+    View().mouseX = View().lastMouseX = -1;
+    View().hover = -1;
+    View().magAmt = 0;
+    View().sepHover = false;
+}
+
+// Only the physical screen edge may reopen a hidden/retracting Dock.
+// Once opened, its retention area follows the actual Dock width, not the entire screen.
 bool WantHidden() {
-    POINT c; GetCursorPos(&c);
+    POINT c{};
+    if (!GetCursorPos(&c)) return View().hidden;
     RECT mon = Monitor();
-    float sc = Sc();
-    // distância do ponteiro até a borda do Dock (embaixo, a de baixo; dos lados, a esquerda ou a direita)
     bool along = Vert() ? c.y >= mon.top && c.y < mon.bottom : c.x >= mon.left && c.x < mon.right;
     LONG dist = Pos() == 1 ? c.x - mon.left : Pos() == 2 ? mon.right - 1 - c.x : mon.bottom - 1 - c.y;
-    bool nearEdge = along && dist >= 0 && (dist <= 1 || (View().reveal > 0.5f && dist < (LONG)((View().bg.bottom - View().bg.top + 30) * sc)));
-    if (g_smart && GetTickCount() - View().coverAt >= 100) { View().coverAt = GetTickCount(); View().covered = WindowOverDock(); }
-    return (!g_smart || View().covered) && !nearEdge && View().press < 0;
+    bool atEdge = along && dist == 0;
+    auto p = ScreenToLocal(c);
+    float head = g_magnify ? std::max(0.f, g_large - View().tile) * View().magAmt : 0.f;
+    float restingTop = WinH() - MARGIN - View().tile - PAD_TOP - PAD_BOTTOM;
+    bool overDock = along && dist >= 0 && !View().hidden &&
+                    p.x >= View().bg.left && p.x <= View().bg.right &&
+                    p.y >= restingTop - head && p.y <= WinH();
+    if (g_smart && GetTickCount() - View().coverAt >= 100) {
+        View().coverAt = GetTickCount(); View().covered = WindowOverDock();
+    }
+    return (!g_smart || View().covered) && !atEdge && !overDock &&
+           View().press < 0 && !View().dragging && !View().resizing && View().dropHit < 0;
 }
 
 bool Animating() {
@@ -1247,6 +1265,11 @@ void Paint() {
         if (View().thumbWnd) ShowWindow(View().thumbWnd, SW_HIDE);
         return;
     }
+    if (g_autohide && View().hidden && View().reveal <= 0.001f) {
+        for (HWND w : { View().icons, View().back, View().thumbWnd }) if (w) ShowWindow(w, SW_HIDE);
+        View().win = {}; View().lastBg = {};
+        return;
+    }
     Layout();
     float sc = Sc();
     RECT strip = Strip();
@@ -1267,8 +1290,8 @@ void Paint() {
         SetPropW(View().icons, L"WacOSDockVidro", (HANDLE)pk);
     }
     bool poofing = View().poof.t0 > 0 && anim::Now() - View().poof.t0 < POOF_MS;
-    if (active && (!Vert() || View().dragging || View().resizing || poofing)) want = RECT{ 0, 0, W, H };
-    else if (active) {
+    if (active && (!g_autohide || (!View().hidden && View().reveal >= 0.999f)) && (!Vert() || View().dragging || View().resizing || poofing)) want = RECT{ 0, 0, W, H };
+    else if (active && (!g_autohide || (!View().hidden && View().reveal >= 0.999f))) {
         // dos lados a janela é larga (cabe a etiqueta): só a coluna dos ícones (com a ampliação e o pulo) e a
         // etiqueta recebem o mouse; o resto continua clicável para as janelas atrás
         float head = std::max(g_magnify ? g_large - View().tile : 0.f, View().tile * 0.7f) + 8;
@@ -2104,9 +2127,20 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         // acima dos ícones (fora da ampliação) já é fora do Dock: solta a faixa na hora, senão ela segurava
         // o clique de quem vai do Dock para algo logo acima dele (a etiqueta some, como no Mac)
-        float head = g_magnify ? g_large - View().tile : 0;
-        if (y < View().bg.top - head || x < View().bg.left - View().tile || x > View().bg.right + View().tile) {
+        if (g_autohide && (View().hidden || View().reveal < 0.999f)) {
+            View().mouseX = View().lastMouseX = -1; View().hover = -1; View().magAmt = 0;
+            return 0;
+        }
+        float head = g_magnify ? (g_large - View().tile) * View().magAmt : 0;
+        if (y < View().bg.top - head || y > View().bg.bottom || x < View().bg.left || x > View().bg.right) {
             if (View().mouseX >= 0 || View().hover >= 0) { View().mouseX = -1; View().hover = -1; if (Animating()) ui::FrameClock(View().icons, WM_DOCKFRAME, true); Paint(); }
+            return 0;
+        }
+        // Keep the Dock stable while a window is flying into or out of it.
+        if (genio::Busy(nullptr)) {
+            View().mouseX = -1; View().hover = -1;
+            View().magAmt = 0;
+            Paint();
             return 0;
         }
         bool entering = View().mouseX < 0;
@@ -2224,11 +2258,17 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             float dt = View().lastFrame ? (float)std::clamp((now - View().lastFrame) / 1000.0, 0.0, 0.05) : 0.016f;
             View().lastFrame = now;
             // ampliação: chega ao alvo em ~0,15 s (exponencial por tempo, igual em 60 ou 144 Hz)
+            if (genio::Busy(nullptr) || (g_autohide && (View().hidden || View().reveal < 0.999f))) {
+                View().mouseX = View().lastMouseX = -1; View().hover = -1; View().magAmt = 0;
+            }
             float magTarget = View().mouseX >= 0 && !View().dragging ? 1.f : 0.f;
             View().magAmt += (magTarget - View().magAmt) * (1 - std::exp(-dt / 0.05f));
             if (std::fabs(magTarget - View().magAmt) < 0.002f) View().magAmt = magTarget;
             if (g_autohide) {  // aparece com o mouse na borda de baixo
                 View().hidden = WantHidden();
+                if (View().hidden) {
+                    View().mouseX = View().lastMouseX = -1; View().hover = -1; View().magAmt = 0;
+                }
                 View().reveal = std::clamp(View().reveal + (View().hidden ? -dt : dt) / 0.32f, 0.f, 1.f);  // 0,32 s, com a curva do Mac
             } else View().reveal = 1;
             for (auto& it : View().items) if (it.kind == I_MINWIN && it.leaving && SlotFactor(it) <= 0.001f) { BuildViewItems(); break; }  // o espaço fechou: sai da lista
@@ -2352,7 +2392,9 @@ void dock::ReloadSettings() {
         for (auto& it : View().items) it.cx = 0;
     }
     if (hide != g_autohide || smart != g_smart || desligado != g_desligado) ForEachDock([] {
-        View().hidden = false; View().covered = false; View().coverAt = 0;
+        ResetDockHover();
+        View().hidden = g_autohide && !g_smart; View().covered = false; View().coverAt = 0;
+        if (View().hidden) View().reveal = 0;
         ui::FrameClock(View().icons, WM_DOCKFRAME, true);
     });
     View().win = {}; View().lastBg = {};
@@ -2409,6 +2451,7 @@ bool CreateView(HINSTANCE hi) {
     View().drop = new DockDrop(View());
     RegisterDragDrop(View().icons, View().drop);
     BuildViewItems();
+    if (g_autohide && !g_smart) { View().hidden = true; View().reveal = 0; }
     RECT strip = Strip();
     SetWindowPos(View().icons, nullptr, strip.left, strip.top, strip.right - strip.left, strip.bottom - strip.top,
                  SWP_NOACTIVATE | SWP_NOZORDER);
@@ -2522,6 +2565,8 @@ void dock::SetFullscreen(bool on, HMONITOR monitor) {
         bool hide = on && (!monitor || DockMon() == monitor);
         if (!View().icons || hide == View().fullscreen) return;
         View().fullscreen = hide;
+        ResetDockHover();
+        if (g_autohide && !g_smart) { View().hidden = true; View().reveal = 0; }
         if (hide) {
             for (HWND w : { View().icons, View().back, View().thumbWnd }) if (w) ShowWindow(w, SW_HIDE);
             return;
@@ -2529,6 +2574,7 @@ void dock::SetFullscreen(bool on, HMONITOR monitor) {
         View().win = {};
         View().lastBg = {};
         Paint();
+        if (g_autohide) ui::FrameClock(View().icons, WM_DOCKFRAME, true);
     });
 }
 

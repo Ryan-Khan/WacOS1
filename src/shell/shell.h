@@ -410,7 +410,7 @@ void Show();
 namespace genio {  // efeito gênio ao minimizar e ao restaurar pelo Dock (genio.cpp)
 void Create(HINSTANCE hi);
 void Stop();
-bool Busy(HWND h);                 // a janela está no meio do gênio (o Dock ainda não mostra)
+bool Busy(HWND h); // nullptr checks any active Genie transition.                 // a janela está no meio do gênio (o Dock ainda não mostra)
 int Phase(HWND h);                 // 0 parada, 1 minimizando (indo para o Dock), 2 restaurando (saindo dele)
 bool Restore(HWND h, RECT fromSlot);
 bool OnMinRect(HWND h, RECT* out);  // HSHELL_GETMINRECT: começa o gênio antes da janela sumir
