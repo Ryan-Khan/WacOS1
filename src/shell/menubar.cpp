@@ -2674,6 +2674,13 @@ static bool Escondida(HWND b, HMONITOR hm) {
     if (g_fsOn && (!g_fsMon || g_fsMon == hm)) return !(g_fsRevela && g_revelada);
     return Ocultar() && !g_revelada;
 }
+// Animate only ordinary fullscreen transitions, never games or the locked session.
+static void ShowFullscreenBar(HWND b, bool hide) {
+    if (hide && g_fsOn && g_fsRevela && !menubar::Embaixo() && !bloqueio::Active()) {
+        if (AnimateWindow(b, 100, AW_HIDE | AW_SLIDE | AW_VER_NEGATIVE)) return;
+    }
+    ShowWindow(b, hide ? SW_HIDE : SW_SHOWNOACTIVATE);
+}
 static void Revela(bool on) {
     if (on == g_revelada) return;
     g_revelada = on;
@@ -2683,7 +2690,7 @@ static void Revela(bool on) {
     for (HWND b : all) {
         bool hide = Escondida(b, MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST));
         if (hide == !IsWindowVisible(b)) continue;
-        ShowWindow(b, hide ? SW_HIDE : SW_SHOWNOACTIVATE);
+        ShowFullscreenBar(b, hide);
         if (!hide) SetWindowPos(b, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     shell::DevolveAlheias(alheias);
@@ -2726,8 +2733,9 @@ void menubar::SetFullscreen(bool on, HMONITOR mon, HWND janela) {
     }
     if (on && (!g_fsOn || g_fsMon != mon || revela != g_fsRevela)) g_revelada = false;  // entrou em tela cheia: começa escondida
     if (!on && g_fsOn && !Ocultar()) g_revelada = true;
+    bool startRevealTimer = revela && !g_fsRevela;
     g_fsOn = on; g_fsMon = mon; g_fsRevela = revela;
-    if (revela) SetTimer(g_bar, 2, 50, nullptr);
+    if (startRevealTimer) SetTimer(g_bar, 2, 50, nullptr);
     std::vector<HWND> all{ g_bar };
     all.insert(all.end(), g_extras.begin(), g_extras.end());
     auto alheias = shell::AlheiasNoTopo();  // as "sempre por cima" de outros apps (issue #33) voltam por cima no fim
@@ -2735,7 +2743,7 @@ void menubar::SetFullscreen(bool on, HMONITOR mon, HWND janela) {
     for (HWND b : all) {
         bool hide = Escondida(b, MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST));  // só a barra do monitor em tela cheia
         if (hide == !IsWindowVisible(b)) continue;
-        ShowWindow(b, hide ? SW_HIDE : SW_SHOWNOACTIVATE);
+        ShowFullscreenBar(b, hide);
         if (!hide) SetWindowPos(b, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
